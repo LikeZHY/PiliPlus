@@ -27,6 +27,7 @@ import 'package:PiliPlus/models_new/video/video_note_list/data.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/data.dart';
 import 'package:PiliPlus/models_new/video/video_relation/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
+import 'package:PiliPlus/services/network_enhance/play_url_cache.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
@@ -287,6 +288,21 @@ abstract final class VideoHttp {
         fallback ? videoType.fallbackApi : videoType.api,
         queryParameters: params,
       );
+
+      final respData = res.data;
+      final apiCode = respData is Map ? respData['code'] as int? : null;
+      final hasVoucher =
+          respData is Map &&
+          respData['data'] is Map &&
+          respData['data']['v_voucher'] != null;
+      if (PlayUrlCacheManager.isRiskControlResponse(
+        httpStatus: res.statusCode,
+        apiCode: apiCode,
+        hasVoucher: hasVoucher,
+      )) {
+        PlayUrlCacheManager.instance.recordRiskControlHit();
+        return Error('触发风控限制(${res.statusCode ?? apiCode})，请稍后重试');
+      }
 
       if (res.data['code'] == 0) {
         late PlayUrlModel data;

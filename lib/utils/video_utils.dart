@@ -7,9 +7,10 @@ import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart'
     show AudioItem, VideoItem, FormatItem;
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_candidate_pool.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 (String userAgent, String? referer) playerHeaders(bool grpc) {
   if (grpc) return const (Constants.userAgentApp, null);
@@ -19,97 +20,49 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;
   static String? liveCdnUrl = Pref.liveCdnUrl;
-  static bool disableAudioCDN = Pref.disableAudioCDN;
+  static bool disableAudioCDN = false;
+  static bool enableAutoRecovery = Pref.enableAutoRecovery;
+  static bool enableSmartCdnProbe = Pref.enableSmartCdnProbe;
 
-  static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
+  /// Builds a full multi-CDN playback plan preserving all original URLs,
+  /// aligning audio & video CDNs when portable, and ranking by live health.
+  static PlaybackCdnPlan buildPlaybackPlan({
+    required Iterable<String> rawVideoUrls,
+    Iterable<String> rawAudioUrls = const [],
+    CDNService? defaultCDNService,
+    bool? disableAudioCdn,
+    String videoKey = '',
+    CdnHealthManager? healthManager,
+  }) {
+    return CdnCandidatePoolBuilder.buildPlan(
+      rawVideoUrls: rawVideoUrls,
+      rawAudioUrls: rawAudioUrls,
+      preference: defaultCDNService ?? cdnService,
+      disableAudioCdn: disableAudioCdn ?? disableAudioCDN,
+      videoKey: videoKey,
+      healthManager: healthManager,
+    );
+  }
 
-  static final _mirrorRegex = RegExp(
-    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)/upgcxcode',
-  );
-
-  static final _mCdnTfRegex = RegExp(
-    r'^https?://(?:(?:(?:\d{1,3}\.){3}\d{1,3}|[^/]+\.mcdn\.bilivideo\.(?:com|cn|net))(?:\:\d{1,5})?/v\d/resource)',
-  );
-
+  /// Selects the top candidate URL safely without leaking non-standard ports,
+  /// breaking Akamai signatures, or silently discarding regular CDNs.
   static String getCdnUrl(
     Iterable<String> urls, {
     CDNService? defaultCDNService,
     bool isAudio = false,
+    String videoKey = '',
   }) {
-    defaultCDNService ??= cdnService;
-
-    if (defaultCDNService == CDNService.baseUrl) {
-      return urls.first;
+    final candidates = CdnCandidatePoolBuilder.buildTrackCandidates(
+      urls,
+      preference: defaultCDNService ?? cdnService,
+      isAudio: isAudio,
+      disableAudioCdn: disableAudioCDN,
+      videoKey: videoKey,
+    );
+    if (candidates.isNotEmpty) {
+      return candidates.first;
     }
-
-    if (defaultCDNService == CDNService.akamai &&
-        !(isAudio && disableAudioCDN)) {
-      // Akamai URLs have their own signature (e.g. hdnts). Replacing another
-      // CDN's host preserves the wrong signature and results in HTTP 403.
-      // Keep the API-provided URL intact, including its encoded query string.
-      return urls.firstWhere(
-        (url) => Uri.tryParse(url)?.host == CDNService.akamai.host,
-        orElse: () => urls.first,
-      );
-    }
-
-    String? mcdnTf;
-    String? mcdnUpgcxcode;
-
-    String last = '';
-    for (final url in urls) {
-      last = url;
-      if (_mirrorRegex.hasMatch(url)) {
-        final uri = Uri.parse(url);
-        if (uri.queryParameters['os'] == 'mcdn') {
-          // upos-sz-mirrorcoso1.bilivideo.com os=mcdn
-          mcdnUpgcxcode = url;
-        } else {
-          if (defaultCDNService == CDNService.backupUrl ||
-              (isAudio && disableAudioCDN)) {
-            return url;
-          }
-          return uri.replace(host: defaultCDNService.host).toString();
-        }
-      }
-
-      if (_mCdnTfRegex.hasMatch(url)) {
-        mcdnTf = url;
-        continue;
-      }
-
-      // upos-\w*-302.* & bcache & mcdn host but upgcxcode path
-      if (url.contains('/upgcxcode/')) {
-        mcdnUpgcxcode = url;
-        continue;
-      }
-
-      // may be deprecated
-      if (url.contains('szbdyd.com')) {
-        final uri = Uri.parse(url);
-        final hostname =
-            uri.queryParameters['xy_usource'] ?? defaultCDNService.host;
-        return uri
-            .replace(scheme: 'https', host: hostname, port: 443)
-            .toString();
-      }
-
-      if (kDebugMode) {
-        debugPrint('unknown cdn type: $url');
-      }
-    }
-
-    return mcdnUpgcxcode == null
-        ? mcdnTf == null
-              ? last
-              : Uri(
-                  scheme: 'https',
-                  host: _proxyTf,
-                  queryParameters: {'url': mcdnTf},
-                ).toString()
-        : Uri.parse(mcdnUpgcxcode)
-              .replace(host: defaultCDNService.host ?? CDNService.ali.host)
-              .toString();
+    return urls.firstOrNull ?? '';
   }
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {

@@ -8,6 +8,8 @@ import 'package:PiliPlus/pages/setting/widgets/ordered_multi_select_dialog.dart'
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
+import 'package:PiliPlus/services/network_enhance/play_url_cache.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -36,29 +38,42 @@ List<SettingsModel> get videoSettings => [
     defaultVal: true,
   ),
   NormalModel(
-    title: 'B站定向流量支持',
-    subtitle: '若套餐含B站定向流量，则会自动使用。可查阅运营商的流量记录确认。',
-    leading: const Icon(Icons.perm_data_setting_outlined),
-    getTrailing: (theme) => IgnorePointer(
-      child: Transform.scale(
-        scale: 0.8,
-        alignment: Alignment.centerRight,
-        child: Switch(
-          value: true,
-          onChanged: (_) {},
-          thumbIcon: WidgetStateProperty.all(
-            const Icon(Icons.lock_outline_rounded),
-          ),
-        ),
-      ),
-    ),
-  ),
-  NormalModel(
     title: 'CDN 设置',
     leading: const Icon(MdiIcons.cloudPlusOutline),
-    getSubtitle: () =>
-        '当前使用：${VideoUtils.cdnService.desc}，部分 CDN 可能失效，如无法播放请尝试切换',
+    getSubtitle: () {
+      final mode = VideoUtils.cdnService;
+      if (mode == CDNService.auto) {
+        final snapshots = CdnHealthManager.instance.getSnapshots();
+        final best = snapshots.isNotEmpty && !snapshots.first.isCooling
+            ? ' · 当前优选 ${snapshots.first.host}'
+            : '';
+        return '当前：${mode.desc}$best（支持自动优选与故障回退）';
+      }
+      return '当前：${mode.desc}（播放异常时自动回退备用线路）';
+    },
     onTap: _showCDNDialog,
+  ),
+  SwitchModel(
+    title: '播放故障自动恢复',
+    subtitle: '遇 403/连接失败/单轨异常/解码或渲染黑屏时自动切换 CDN、刷新地址或降级恢复',
+    leading: const Icon(Icons.auto_fix_high_outlined),
+    setKey: SettingBoxKey.enableAutoRecovery,
+    defaultVal: true,
+    onChanged: (value) => VideoUtils.enableAutoRecovery = value,
+  ),
+  SwitchModel(
+    title: 'Wi-Fi 智能后台探测',
+    subtitle: '仅在 Wi-Fi 下以 64KB Range 限频评估候选节点吞吐与延迟（关闭则零额外流量，仅故障时切换）',
+    leading: const Icon(Icons.radar_outlined),
+    setKey: SettingBoxKey.enableSmartCdnProbe,
+    defaultVal: true,
+    onChanged: (value) => VideoUtils.enableSmartCdnProbe = value,
+  ),
+  NormalModel(
+    title: 'CDN 节点健康状态与缓存',
+    leading: const Icon(Icons.monitor_heart_outlined),
+    getSubtitle: CdnHealthManager.instance.summaryText,
+    onTap: _showCdnHealthDialog,
   ),
   NormalModel(
     title: '直播 CDN 设置',
@@ -69,17 +84,9 @@ List<SettingsModel> get videoSettings => [
   const SwitchModel(
     title: 'CDN 测速',
     leading: Icon(Icons.speed),
-    subtitle: '测速通过模拟加载视频实现，注意流量消耗，结果仅供参考',
+    subtitle: '打开 CDN 设置时通过 2MB Range 请求测速，结果将同步用于智能选线',
     setKey: SettingBoxKey.cdnSpeedTest,
     defaultVal: true,
-  ),
-  SwitchModel(
-    title: '音频不跟随 CDN 设置',
-    subtitle: '直接采用备用 URL，可解决部分视频无声',
-    leading: const Icon(MdiIcons.musicNotePlus),
-    setKey: SettingBoxKey.disableAudioCDN,
-    defaultVal: false,
-    onChanged: (value) => VideoUtils.disableAudioCDN = value,
   ),
   NormalModel(
     title: '默认画质',
@@ -201,6 +208,90 @@ Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
     await GStorage.setting.put(SettingBoxKey.CDNService, res.name);
     setState();
   }
+}
+
+Future<void> _showCdnHealthDialog(
+  BuildContext context,
+  VoidCallback setState,
+) async {
+  final snapshots = CdnHealthManager.instance.getSnapshots();
+  final outline = ColorScheme.of(context).outline;
+  final errorColor = ColorScheme.of(context).error;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('CDN 节点健康状态'),
+      content: SizedBox(
+        width: 340,
+        child: snapshots.isEmpty
+            ? Text(
+                '当前网络环境下暂无节点记录。\n播放视频或运行 CDN 测速后会自动记录各节点成功率、首字节延迟与实际吞吐量。',
+                style: TextStyle(color: outline, fontSize: 13),
+              )
+            : ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: snapshots.length,
+                  separatorBuilder: (_, _) => const Divider(height: 12),
+                  itemBuilder: (_, index) {
+                    final item = snapshots[index];
+                    final ratePct = (item.recentSuccessRate * 100)
+                        .toStringAsFixed(0);
+                    final speedStr = item.throughputKbps != null
+                        ? ' · ${(item.throughputKbps! / 8192).toStringAsFixed(1)}MB/s'
+                        : '';
+                    final ttfbStr = item.ttfbMs != null
+                        ? ' · ${item.ttfbMs}ms'
+                        : '';
+                    final coolingStr = item.isCooling
+                        ? ' · 冷却中(${item.remainingCooldownSec}s)'
+                        : '';
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.host,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '评分 ${item.score.toStringAsFixed(0)} · 成功${item.readyCount}/失败${item.errorCount} ($ratePct%)$ttfbStr$speedStr$coolingStr',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: item.isCooling ? errorColor : outline,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            CdnHealthManager.instance.clearAll();
+            PlayUrlCacheManager.instance.clearAll();
+            Navigator.of(dialogContext).pop();
+            setState();
+            SmartDialog.showToast('已重置 CDN 节点评分、冷却状态与地址缓存');
+          },
+          child: const Text('清空缓存与冷却'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+  setState();
 }
 
 Future<void> _showLiveCDNDialog(

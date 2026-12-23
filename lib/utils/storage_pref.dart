@@ -274,10 +274,20 @@ abstract final class Pref {
 
   static CDNService get defaultCDNService {
     if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
-      return CDNService.values.byName(cdnName);
+      for (final value in CDNService.values) {
+        if (value.name == cdnName) {
+          return value.isDeprecated ? CDNService.auto : value;
+        }
+      }
     }
-    return CDNService.backupUrl;
+    return CDNService.auto;
   }
+
+  static bool get enableAutoRecovery =>
+      _setting.get(SettingBoxKey.enableAutoRecovery, defaultValue: true);
+
+  static bool get enableSmartCdnProbe =>
+      _setting.get(SettingBoxKey.enableSmartCdnProbe, defaultValue: true);
 
   static String get banWordForRecommend =>
       _setting.get(SettingBoxKey.banWordForRecommend, defaultValue: '');

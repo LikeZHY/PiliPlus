@@ -7,6 +7,7 @@ import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/retry_interceptor.dart';
 import 'package:PiliPlus/http/user.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/accounts/account_manager/account_mgr.dart';
@@ -116,15 +117,26 @@ class Request {
   }
 
   static Timer? _networkChangeDebounce;
+  static final StreamController<String> _networkChangedController =
+      StreamController<String>.broadcast();
+  static Stream<String> get onNetworkChanged =>
+      _networkChangedController.stream;
 
   static void _onConnectivityChanged(List<ConnectivityResult> result) {
     if (listEquals(result, const [ConnectivityResult.none])) {
       return;
     }
+    final signature = (result.map((e) => e.name).toList()..sort()).join(',');
     _networkChangeDebounce?.cancel();
     _networkChangeDebounce = Timer(
       const Duration(milliseconds: 500),
-      _resetAdaptersForNetworkChange,
+      () {
+        _resetAdaptersForNetworkChange();
+        CdnHealthManager.instance.onNetworkChanged(signature);
+        if (!_networkChangedController.isClosed) {
+          _networkChangedController.add(signature);
+        }
+      },
     );
   }
 
@@ -251,7 +263,7 @@ class Request {
         return status != null && status >= 200 && status < 300;
       };
 
-    if (Platform.isIOS) _watchConnectivity();
+    if (Platform.isIOS || Platform.isAndroid) _watchConnectivity();
   }
 
   /*

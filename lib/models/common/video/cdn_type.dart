@@ -4,8 +4,9 @@
 //https://github.com/yujincheng08/BiliRoaming/blob/master/app/src/main/res/values/arrays.xml
 
 enum CDNService {
+  auto('智能自动（推荐）'),
   baseUrl('基础URL（不推荐）'),
-  backupUrl('备用URL'),
+  backupUrl('服务端默认/备用线路'),
   ali('ali（阿里云）', 'upos-sz-mirrorali.bilivideo.com'),
   alib('alib（阿里云）', 'upos-sz-mirroralib.bilivideo.com'),
   alio1('alio1（阿里云）', 'upos-sz-mirroralio1.bilivideo.com'),
@@ -31,6 +32,18 @@ enum CDNService {
   final String? host;
 
   const CDNService(this.desc, [this.host]);
+
+  /// Legacy / deprecated entries kept only for Hive deserialization safety
+  /// and hidden from Settings UI dialogs.
+  bool get isDeprecated =>
+      this == CDNService.baseUrl ||
+      this == CDNService.tf_hw ||
+      this == CDNService.tf_tx;
+
+  /// Active CDN choices displayed in Settings and in-player CDN dialogs.
+  static final List<CDNService> selectableValues = List.unmodifiable(
+    CDNService.values.where((e) => !e.isDeprecated),
+  );
 }
 
 // from https://rec.danmuji.org/dev/cdn-info/

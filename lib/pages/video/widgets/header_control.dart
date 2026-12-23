@@ -398,7 +398,7 @@ class HeaderControlState extends State<HeaderControl>
                     title: const Text('CDN 设置', style: titleStyle),
                     leading: const Icon(MdiIcons.cloudPlusOutline, size: 20),
                     subtitle: Text(
-                      '当前：${VideoUtils.cdnService.desc}，无法播放请切换',
+                      '当前：${VideoUtils.cdnService.desc}（支持自动回退）',
                       style: subTitleStyle,
                     ),
                     onTap: () async {
@@ -406,14 +406,22 @@ class HeaderControlState extends State<HeaderControl>
                       final result = await showDialog<CDNService>(
                         context: context,
                         builder: (context) => CdnSelectDialog(
-                          sample: videoInfo.dash?.video?.firstOrNull,
+                          sample:
+                              videoDetailCtr.data.dash?.video?.firstOrNull ??
+                              videoInfo.dash?.video?.firstOrNull,
                         ),
                       );
                       if (result != null) {
+                        final resumePos =
+                            plPlayerController.videoPlayerController?.state.position;
                         VideoUtils.cdnService = result;
                         setting.put(SettingBoxKey.CDNService, result.name);
                         SmartDialog.showToast('已设置为 ${result.desc}，正在重载视频');
-                        videoDetailCtr.queryVideoUrl(fromReset: true);
+                        videoDetailCtr.queryVideoUrl(
+                          fromReset: true,
+                          forceRefresh: true,
+                          resumePosition: resumePos,
+                        );
                       }
                     },
                   ),

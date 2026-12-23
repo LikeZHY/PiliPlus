@@ -445,13 +445,29 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       ?..addStatusLister(playerListener)
       ..addPositionListener(positionListener);
     if (videoDetailController.autoPlay) {
-      videoDetailController.playerInit(
-        autoplay: videoDetailController.playerStatus?.isPlaying ?? false,
-      );
+      if (videoDetailController.shouldRefreshPlayUrlOnResume) {
+        videoDetailController.queryVideoUrl(
+          fromReset: true,
+          forceRefresh: true,
+          resumePosition: videoDetailController.playedTime,
+        );
+      } else {
+        videoDetailController.playerInit(
+          autoplay: videoDetailController.playerStatus?.isPlaying ?? false,
+        );
+      }
     } else if (videoDetailController.plPlayerController.preInitPlayer &&
         !videoDetailController.isQuerying &&
         videoDetailController.videoUrl != null) {
-      videoDetailController.playerInit();
+      if (videoDetailController.shouldRefreshPlayUrlOnResume) {
+        videoDetailController.queryVideoUrl(
+          fromReset: true,
+          forceRefresh: true,
+          resumePosition: videoDetailController.playedTime,
+        );
+      } else {
+        videoDetailController.playerInit();
+      }
     }
   }
 

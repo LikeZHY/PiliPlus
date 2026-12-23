@@ -28,11 +28,12 @@ class SimpleVideoState extends State<SimpleVideo> {
       widget.controller.player.state.width > 0 &&
       widget.controller.player.state.height > 0;
 
-  late final StreamSubscription<(int, int)> _subscription;
+  late StreamSubscription<(int, int)> _subscription;
 
-  @override
-  void initState() {
-    super.initState();
+  void _bindSizeListener() {
+    _visible =
+        widget.controller.player.state.width > 0 &&
+        widget.controller.player.state.height > 0;
     // --------------------------------------------------
     // Do not show the video frame until width & height are available.
     // Since [ValueNotifier<Rect?>] inside [VideoController] only gets updated by the render loop (i.e. it will not fire when video's width & height are not available etc.), it's important to handle this separately here.
@@ -44,6 +45,21 @@ class SimpleVideoState extends State<SimpleVideo> {
         widget.controller.rect.notifyListeners();
       }
     });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _bindSizeListener();
+  }
+
+  @override
+  void didUpdateWidget(covariant SimpleVideo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _subscription.cancel();
+      _bindSizeListener();
+    }
   }
 
   @override

@@ -7,6 +7,8 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_url_classifier.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:dio/dio.dart';
@@ -82,6 +84,7 @@ class CdnSelectDialog extends StatefulWidget {
 }
 
 class _CdnSelectDialogState extends State<CdnSelectDialog> {
+  final List<CDNService> _services = CDNService.selectableValues;
   late final List<ValueNotifier<String?>> _cdnResList;
   late final List<CancelToken?> _tokens;
   late final bool _cdnSpeedTest;
@@ -101,7 +104,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
               'user-agent': BrowserUa.pc,
               'referer': HttpString.baseUrl,
             };
-      final length = CDNService.values.length;
+      final length = _services.length;
       _cdnResList = List.generate(
         length,
         (_) => ValueNotifier<String?>(null),
@@ -149,32 +152,45 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   }
 
   Future<void> _testAllCdnServices(BaseItem videoItem) async {
-    for (final item in CDNService.values) {
+    for (var i = 0; i < _services.length; i++) {
       if (!mounted) break;
-      await _testSingleCdn(item, videoItem);
+      await _testSingleCdn(_services[i], i, videoItem);
     }
   }
 
-  Future<void> _testSingleCdn(CDNService item, BaseItem videoItem) async {
+  Future<void> _testSingleCdn(
+    CDNService item,
+    int index,
+    BaseItem videoItem,
+  ) async {
     try {
       final cdnUrl = VideoUtils.getCdnUrl(
         videoItem.playUrls,
         defaultCDNService: item,
       );
-      await _measureDownloadSpeed(cdnUrl, item.index);
+      await _measureDownloadSpeed(
+        cdnUrl,
+        index,
+        isAuto: item == CDNService.auto,
+      );
     } catch (e) {
-      _handleSpeedTestError(e, item.index);
+      _handleSpeedTestError(e, index);
     }
   }
 
   late final Dio _dio;
 
-  Future<void> _measureDownloadSpeed(String url, int index) async {
-    const maxSize = 8 * 1024 * 1024;
+  Future<void> _measureDownloadSpeed(
+    String url,
+    int index, {
+    bool isAuto = false,
+  }) async {
+    const maxSize = 2 * 1024 * 1024;
     int downloaded = 0;
 
     final cancelToken = _tokens[index];
     final start = DateTime.now().microsecondsSinceEpoch;
+    int? ttfbMs;
 
     void onClose() {
       cancelToken?.cancel();
@@ -184,35 +200,80 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     await _dio.get(
       url,
       cancelToken: cancelToken,
+      options: Options(headers: const {'range': 'bytes=0-2097151'}),
       onReceiveProgress: (count, total) {
         if (!mounted) {
           return;
         }
 
         final duration = DateTime.now().microsecondsSinceEpoch - start;
+        ttfbMs ??= (duration ~/ 1000).clamp(1, 30000);
 
         downloaded = count;
 
-        if (duration > 15000000) {
+        if (duration > 10000000) {
           onClose();
           if (downloaded > 0) {
-            _updateSpeedResult(index, downloaded, duration);
+            _updateSpeedResult(
+              index,
+              downloaded,
+              duration,
+              url: url,
+              ttfbMs: ttfbMs!,
+              isAuto: isAuto,
+            );
             downloaded = 0;
           } else {
             throw TimeoutException('测速超时');
           }
         } else if (downloaded >= maxSize) {
           onClose();
-          _updateSpeedResult(index, downloaded, duration);
+          _updateSpeedResult(
+            index,
+            downloaded,
+            duration,
+            url: url,
+            ttfbMs: ttfbMs!,
+            isAuto: isAuto,
+          );
           downloaded = 0;
         }
       },
     );
+    if (mounted && downloaded > 0) {
+      final duration = DateTime.now().microsecondsSinceEpoch - start;
+      _updateSpeedResult(
+        index,
+        downloaded,
+        duration.clamp(1, 60000000),
+        url: url,
+        ttfbMs: ttfbMs ?? (duration ~/ 1000).clamp(1, 30000),
+        isAuto: isAuto,
+      );
+    }
   }
 
-  void _updateSpeedResult(int index, int downloaded, int duration) {
+  void _updateSpeedResult(
+    int index,
+    int downloaded,
+    int duration, {
+    required String url,
+    required int ttfbMs,
+    bool isAuto = false,
+  }) {
     final speed = (downloaded / duration).toStringAsPrecision(3);
-    _cdnResList[index].value = '${speed}MB/s';
+    final host = CdnUrlClassifier.extractHost(url);
+    if (host != null && duration > 0) {
+      final throughputKbps = (downloaded * 8.0) / (duration / 1000.0);
+      CdnHealthManager.instance.recordProbeSuccess(
+        host: host,
+        ttfbMs: ttfbMs,
+        throughputKbps: throughputKbps,
+      );
+    }
+    _cdnResList[index].value = isAuto && host != null
+        ? '${speed}MB/s (${ttfbMs}ms · $host)'
+        : '${speed}MB/s (${ttfbMs}ms)';
   }
 
   void _handleSpeedTestError(dynamic error, int index) {
@@ -243,10 +304,13 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final current = VideoUtils.cdnService.isDeprecated
+        ? CDNService.auto
+        : VideoUtils.cdnService;
     return SelectDialog<CDNService>(
       title: 'CDN 设置',
-      values: CDNService.values.map((i) => (i, i.desc)).toList(),
-      value: VideoUtils.cdnService,
+      values: _services.map((i) => (i, i.desc)).toList(),
+      value: current,
       subtitleBuilder: _cdnSpeedTest
           ? (context, index, type) {
               final item = _cdnResList[index];

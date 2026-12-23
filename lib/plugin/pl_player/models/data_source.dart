@@ -1,3 +1,4 @@
+import 'package:PiliPlus/services/network_enhance/cdn_candidate_pool.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:path/path.dart' as path;
 
@@ -12,9 +13,12 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  final PlaybackCdnPlan? cdnPlan;
+
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
+    this.cdnPlan,
   });
 }
 

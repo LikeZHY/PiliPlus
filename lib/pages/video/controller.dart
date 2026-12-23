@@ -22,6 +22,7 @@ import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/source_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
@@ -51,6 +52,11 @@ import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_candidate_pool.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
+import 'package:PiliPlus/services/network_enhance/cdn_url_classifier.dart';
+import 'package:PiliPlus/services/network_enhance/play_url_cache.dart';
+import 'package:PiliPlus/services/network_enhance/smart_cdn_prober.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
@@ -138,8 +144,33 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
+  PlaybackCdnPlan? _currentCdnPlan;
+  CDNService? _appliedCdnService;
+  int _querySeq = 0;
+  ({
+    bool fromReset,
+    bool autoFullScreenFlag,
+    bool forceRefresh,
+    Duration? resumePosition,
+  })?
+  _pendingQuery;
   Duration? defaultST;
   Duration? playedTime;
+
+  bool get shouldRefreshPlayUrlOnResume {
+    if (isFileSource) return false;
+    if (videoUrl == null || videoUrl!.isEmpty) return true;
+    if (_appliedCdnService != null &&
+        _appliedCdnService != VideoUtils.cdnService) {
+      return true;
+    }
+    if (_currentCdnPlan?.isExpired() == true) return true;
+    if (CdnUrlClassifier.isUrlExpired(videoUrl) ||
+        CdnUrlClassifier.isUrlExpired(audioUrl)) {
+      return true;
+    }
+    return false;
+  }
   String playedTimePos(bool hasParams) {
     final pos = playedTime?.inMilliseconds;
     if (pos != null && pos > 0) {
@@ -704,16 +735,25 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
     /// 根据currentAudioQa 重新设置audioUrl
-    if (currentAudioQa != null) {
-      final firstAudio = data.dash!.audio!.firstWhere(
+    AudioItem? firstAudio;
+    if (currentAudioQa != null && data.dash?.audio != null) {
+      firstAudio = data.dash!.audio!.firstWhere(
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
-      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
+
+    final plan = VideoUtils.buildPlaybackPlan(
+      rawVideoUrls: firstVideo.playUrls,
+      rawAudioUrls: firstAudio?.playUrls ?? const [],
+      videoKey: '$bvid:${cid.value}',
+    );
+    _currentCdnPlan = plan;
+    _appliedCdnService = VideoUtils.cdnService;
+    videoUrl = plan.primary.videoUrl;
+    audioUrl = plan.primary.audioUrl ?? '';
 
     playerInit();
   }
@@ -738,6 +778,19 @@ class VideoDetailController extends GetxController
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
+    if (!isFileSource) {
+      plPlayerController.setRecoveryCallbacks(
+        ownerTag: heroTag,
+        onRefreshPlayUrl: _handleRecoveryRefreshPlayUrl,
+        onFallbackToAvc: _handleRecoveryFallbackToAvc,
+        onFallbackToStandardAudio: _handleRecoveryFallbackToStandardAudio,
+        hasNonStandardAudio: () =>
+            currentAudioQa == AudioQuality.hiRes ||
+            currentAudioQa == AudioQuality.dolby_30255 ||
+            currentAudioQa == AudioQuality.dolby_30250,
+        canSwitchToAvc: _canSwitchToAvc,
+      );
+    }
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource(
@@ -749,6 +802,7 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
+              cdnPlan: _currentCdnPlan,
             ),
       seekTo: seek,
       duration: data.timeLength == null
@@ -832,33 +886,164 @@ class VideoDetailController extends GetxController
 
   Volume? volume;
 
+  bool _canSwitchToAvc() {
+    final dashVideo = data.dash?.video;
+    if (dashVideo == null || dashVideo.isEmpty) return false;
+    if (currentDecodeFormats == VideoDecodeFormatType.AVC) return false;
+    return dashVideo.any(
+      (v) => v.codecs?.startsWith('avc') == true,
+    );
+  }
+
+  Future<bool> _handleRecoveryRefreshPlayUrl(Duration resumePosition) async {
+    if (isClosed || isFileSource) return false;
+    PlayUrlCacheManager.instance
+      ..invalidateVideo(bvid, cid.value)
+      ..clearVideoCooldown('$bvid:${cid.value}');
+    await queryVideoUrl(
+      fromReset: true,
+      forceRefresh: true,
+      resumePosition: resumePosition,
+    );
+    return videoUrl != null && videoUrl!.isNotEmpty;
+  }
+
+  Future<bool> _handleRecoveryFallbackToAvc(Duration resumePosition) async {
+    if (isClosed || isFileSource) return false;
+    final dashVideo = data.dash?.video;
+    if (dashVideo == null || dashVideo.isEmpty) return false;
+    final targetQaCode = currentVideoQa.value?.code;
+    VideoItem? avcItem;
+    if (targetQaCode != null) {
+      avcItem = dashVideo.firstWhereOrNull(
+        (v) => v.id == targetQaCode && v.codecs?.startsWith('avc') == true,
+      );
+    }
+    avcItem ??= dashVideo.firstWhereOrNull(
+      (v) => v.codecs?.startsWith('avc') == true,
+    );
+    if (avcItem == null) return false;
+
+    firstVideo = avcItem;
+    currentDecodeFormats = VideoDecodeFormatType.AVC;
+    currentVideoQa.value = VideoQuality.fromCode(avcItem.id);
+    _setVideoHeight();
+
+    AudioItem? audioItem;
+    final audioList = data.dash?.audio;
+    if (audioList != null && audioList.isNotEmpty) {
+      audioItem = currentAudioQa != null
+          ? audioList.firstWhere(
+              (a) => a.id == currentAudioQa!.code,
+              orElse: () => audioList.first,
+            )
+          : audioList.first;
+    }
+
+    final plan = VideoUtils.buildPlaybackPlan(
+      rawVideoUrls: firstVideo.playUrls,
+      rawAudioUrls: audioItem?.playUrls ?? const [],
+      videoKey: '$bvid:${cid.value}',
+    );
+    _currentCdnPlan = plan;
+    _appliedCdnService = VideoUtils.cdnService;
+    videoUrl = plan.primary.videoUrl;
+    audioUrl = plan.primary.audioUrl ?? '';
+    playedTime = resumePosition;
+    defaultST = resumePosition;
+    await playerInit(autoplay: true);
+    return true;
+  }
+
+  Future<bool> _handleRecoveryFallbackToStandardAudio(
+    Duration resumePosition,
+  ) async {
+    if (isClosed || isFileSource) return false;
+    final audioList = data.dash?.audio;
+    if (audioList == null || audioList.isEmpty) return false;
+    final standardAudio = audioList.firstWhereOrNull(
+      (a) =>
+          a.id != AudioQuality.hiRes.code &&
+          a.id != AudioQuality.dolby_30255.code &&
+          a.id != AudioQuality.dolby_30250.code,
+    );
+    if (standardAudio == null) return false;
+
+    currentAudioQa = AudioQuality.fromCode(standardAudio.id);
+    final plan = VideoUtils.buildPlaybackPlan(
+      rawVideoUrls: firstVideo.playUrls,
+      rawAudioUrls: standardAudio.playUrls,
+      videoKey: '$bvid:${cid.value}',
+    );
+    _currentCdnPlan = plan;
+    _appliedCdnService = VideoUtils.cdnService;
+    videoUrl = plan.primary.videoUrl;
+    audioUrl = plan.primary.audioUrl ?? '';
+    playedTime = resumePosition;
+    defaultST = resumePosition;
+    await playerInit(autoplay: true);
+    return true;
+  }
+
   // 视频链接
   /// TODO: merge [DownloadHttp.getVideoUrl].
   Future<void> queryVideoUrl({
     bool fromReset = false,
     bool autoFullScreenFlag = false,
+    bool forceRefresh = false,
+    Duration? resumePosition,
   }) async {
     if (isFileSource) {
       return initPlayerIfNeeded(autoFullScreenFlag);
     }
     if (isQuerying) {
+      _pendingQuery = (
+        fromReset: fromReset,
+        autoFullScreenFlag: autoFullScreenFlag,
+        forceRefresh: forceRefresh,
+        resumePosition: resumePosition,
+      );
       return;
     }
     isQuerying = true;
+    final seq = ++_querySeq;
     try {
-      await _queryVideoUrl(fromReset, autoFullScreenFlag);
+      await _queryVideoUrl(
+        fromReset,
+        autoFullScreenFlag,
+        forceRefresh: forceRefresh,
+        resumePosition: resumePosition,
+        seq: seq,
+      );
     } finally {
       isQuerying = false;
+    }
+    if (_pendingQuery != null && !isClosed) {
+      final next = _pendingQuery!;
+      _pendingQuery = null;
+      await queryVideoUrl(
+        fromReset: next.fromReset,
+        autoFullScreenFlag: next.autoFullScreenFlag,
+        forceRefresh: next.forceRefresh,
+        resumePosition: next.resumePosition,
+      );
     }
   }
 
   @pragma('vm:prefer-inline')
-  Future<void> _queryVideoUrl(bool fromReset, bool autoFullScreenFlag) async {
+  Future<void> _queryVideoUrl(
+    bool fromReset,
+    bool autoFullScreenFlag, {
+    bool forceRefresh = false,
+    Duration? resumePosition,
+    required int seq,
+  }) async {
     if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
       querySponsorBlock(bvid: bvid, cid: cid.value);
     }
+    bool isWiFi = true;
     if (PlatformUtils.isMobile || Platform.isLinux) {
-      final isWiFi = await ConnectivityUtils.isWiFi;
+      isWiFi = await ConnectivityUtils.isWiFi;
       if (plPlayerController.cacheVideoQa == null) {
         plPlayerController
           ..cacheVideoQa = isWiFi
@@ -871,18 +1056,52 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
-    final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    final videoKey = '$bvid:${cid.value}';
+    final cacheKey = PlayUrlCacheManager.buildKey(
+      bvid: bvid,
+      cid: cid.value,
+      videoTypeName: (_actualVideoType ?? videoType).name,
+      language: currLang.value,
+    );
+    final netGen = CdnHealthManager.instance.networkGeneration;
+    CdnHealthManager.instance.beginVideoSession(videoKey);
+
+    LoadingState<PlayUrlModel> result;
+    final cached = forceRefresh
+        ? null
+        : PlayUrlCacheManager.instance.get(
+            cacheKey,
+            expectedNetworkGeneration: netGen,
+          );
+    if (cached != null) {
+      result = Success(cached);
+    } else {
+      result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    }
+
+    if (isClosed || seq != _querySeq) {
+      return;
+    }
 
     if (result case Success(:final response)) {
       data = response;
-      if (data.dash != null) await _supplementVideoQualities();
+      if (cached == null) {
+        if (data.dash != null) await _supplementVideoQualities();
+        if (isClosed || seq != _querySeq) return;
+        PlayUrlCacheManager.instance
+          ..put(cacheKey, data, networkGeneration: netGen)
+          ..recordVideoApiSuccess(videoKey);
+      }
 
       languages.value = data.language?.items;
       currLang.value = data.curLanguage;
 
       volume = data.volume;
 
-      if (!fromReset) {
+      if (resumePosition != null && resumePosition > Duration.zero) {
+        defaultST = resumePosition;
+        playedTime = resumePosition;
+      } else if (!fromReset) {
         final progress = args.remove('progress');
         if (progress != null) {
           defaultST = Duration(milliseconds: progress);
@@ -912,13 +1131,25 @@ class VideoDetailController extends GetxController
             // TODO: refa
             final sb = StringBuffer('edl://!no_chapters;');
             for (var i in durl) {
-              final video = VideoUtils.getCdnUrl(i.playUrls);
-              sb.write('%${video.length}%$video,length=${i.length! / 1000};');
+              final video = VideoUtils.getCdnUrl(
+                i.playUrls,
+                videoKey: videoKey,
+              );
+              sb.write(
+                '%${utf8.encode(video).length}%$video,length=${i.length! / 1000};',
+              );
             }
             videoUrl = sb.toString();
+            _currentCdnPlan = null;
           } else {
-            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
+            final plan = VideoUtils.buildPlaybackPlan(
+              rawVideoUrls: durl.single.playUrls,
+              videoKey: videoKey,
+            );
+            _currentCdnPlan = plan;
+            videoUrl = plan.primary.videoUrl;
           }
+          _appliedCdnService = VideoUtils.cdnService;
 
           audioUrl = '';
 
@@ -975,7 +1206,6 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
@@ -984,13 +1214,42 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {
-        audioUrl = '';
+        currentAudioQa = null;
       }
+
+      final plan = VideoUtils.buildPlaybackPlan(
+        rawVideoUrls: firstVideo.playUrls,
+        rawAudioUrls: firstAudio?.playUrls ?? const [],
+        videoKey: videoKey,
+      );
+      _currentCdnPlan = plan;
+      _appliedCdnService = VideoUtils.cdnService;
+      videoUrl = plan.primary.videoUrl;
+      audioUrl = plan.primary.audioUrl ?? '';
+
+      // Throttled background HTTP Range probing on Wi-Fi in Smart Auto mode.
+      if (isWiFi &&
+          VideoUtils.enableSmartCdnProbe &&
+          VideoUtils.cdnService == CDNService.auto &&
+          plan.rawVideoUrls.isNotEmpty) {
+        final portable = plan.rawVideoUrls.firstWhereOrNull(
+          CdnUrlClassifier.isHostPortableUrl,
+        );
+        if (portable != null) {
+          unawaited(
+            SmartCdnProber.instance.maybeProbePoolInBackground(
+              sampleUrl: portable,
+              region: plan.region,
+            ),
+          );
+        }
+      }
+
       await initPlayerIfNeeded(autoFullScreenFlag);
     } else {
+      PlayUrlCacheManager.instance.recordVideoApiFailure(videoKey);
       _autoPlay.value = false;
       videoState.value = false;
       if (plPlayerController.isFullScreen.value) {
@@ -1268,6 +1527,7 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
+    plPlayerController.clearRecoveryCallbacks(heroTag);
     cid.close();
     if (isFileSource) {
       cacheLocalProgress();
@@ -1293,6 +1553,9 @@ class VideoDetailController extends GetxController
     defaultST = null;
     videoUrl = null;
     audioUrl = null;
+    _currentCdnPlan = null;
+    _appliedCdnService = null;
+    _querySeq++;
 
     // danmaku
     savedDanmaku = null;
