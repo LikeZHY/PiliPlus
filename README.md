@@ -5,16 +5,16 @@
 
 
 <div align="center">
-    <h1>PiliPlus</h1>
+    <h1>PiliPlus (Network Enhanced)</h1>
 <div align="center">
 
 中文 | [English](README.en.md)
 
-![GitHub repo size](https://img.shields.io/github/repo-size/bggRGjQaUbCoE/PiliPlus) 
-![GitHub Repo stars](https://img.shields.io/github/stars/bggRGjQaUbCoE/PiliPlus) 
-![GitHub all releases](https://img.shields.io/github/downloads/bggRGjQaUbCoE/PiliPlus/total) 
+![GitHub repo size](https://img.shields.io/github/repo-size/LikeZHY/PiliPlus) 
+![GitHub Repo stars](https://img.shields.io/github/stars/LikeZHY/PiliPlus) 
+![GitHub all releases](https://img.shields.io/github/downloads/LikeZHY/PiliPlus/total) 
 </div>
-    <p>使用Flutter开发的BiliBili第三方客户端</p>
+    <p>基于 PiliPlus 的 BiliBili 第三方 Flutter 客户端 — 网络层增强与多 CDN 智能故障恢复分支</p>
     
 <img src="assets/screenshots/510shots_so.png" width="32%" alt="home" />
 <img src="assets/screenshots/174shots_so.png" width="32%" alt="home" />
@@ -26,6 +26,15 @@
 
 
 <br/>
+
+## 网络层增强特性（本分支亮点）
+
+本项目以 [bggRGjQaUbCoE/PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 为唯一基础，参考并移植了 [jay3-yy/BiliPai](https://github.com/jay3-yy/BiliPai) 已验证的网络请求、多 CDN 调度与播放故障恢复机制，**严格保留 PiliPlus 原有 UI、播放器（`media_kit`/`libmpv`）、弹幕引擎、画质选择、登录鉴权与原有配置**：
+
+- **多 CDN 候选池与安全域名替换**：完整保留服务端原始 `baseUrl` / `backupUrl`，常规 CDN 优先；替换域名时字节级保留路径与鉴权签名并剥离非 443 端口（修复 `:4480` 端口泄漏与 Akamai `hdnts` 误改写 403 问题），同时避免过度改写独立签名边缘节点。
+- **智能自动模式与非 Ping 综合评分**：新增「智能自动（推荐）」模式，基于 64KB HTTP Range 实测吞吐量、首字节延迟（TTFB）与近期真实播放成功率综合打分；按视频会话、节点与故障类型分级临时冷却隔离（30s→120s→300s，永不永久封禁，排除 412/429，Wi-Fi/移动网络切换自动清零隔离）。
+- **A–F 六类故障精准区分与有界自愈**：明确区分 CDN 连接失败、HTTP 403/404/412/5xx、PlayURL 过期、解码失败、音视频异 CDN 单轨异常与渲染/Surface 黑屏；支持音视频单轨精准回退、2 路 64KB 故障竞速、HTTP 403 自动刷新播放地址、硬解/AVC/标准音轨自动降级与渲染器复位，全程保留并恢复播放进度。
+- **播放器网络韧性与设置页整合**：为 `libmpv` 注入超时重连与系统代理透传参数，修复连播切集竞态与返回页面重开过期地址问题；在「设置 → 音视频设置」提供播放故障自动恢复、Wi-Fi 智能后台探测及 CDN 节点健康状态/缓存一键重置入口，并隐藏废弃选项。
 
 ## 适配平台
 
