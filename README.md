@@ -38,13 +38,8 @@
 
 ## 适配平台
 
-- [x] Android
-- [x] iOS
-- [x] Pad
-- [x] Windows
-- [x] Linux
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/piliplus.svg)](https://repology.org/project/piliplus/versions)
+- [x] Android（当前分支已编译签名并完成真机实测）
+- [ ] iOS / Pad / Windows / Linux（继承上游代码，本分支暂未单独编译与验证）
 
 ## refactor
 
