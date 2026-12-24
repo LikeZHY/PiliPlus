@@ -711,6 +711,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   // --- Network & Playback Recovery State (BiliPai port) ---
   int _loadGeneration = 0;
+  int _openStartedAtMs = 0;
+  int _lastRecordedClearGen = -1;
   PlaybackRecoverySession? _recoverySession;
   PlaybackCdnPlan? _activeCdnPlan;
   String? _activeVideoUrl;
@@ -762,6 +764,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _startupWatchdog = null;
     _stallWatchdog?.cancel();
     _stallWatchdog = null;
+  }
+
+  void _showRecoveryToast(
+    String message, {
+    Duration displayTime = const Duration(milliseconds: 1200),
+  }) {
+    if (!VideoUtils.showAutoRecoveryToast) return;
+    SmartDialog.showToast(message, displayTime: displayTime);
   }
 
   // 初始化资源
@@ -831,6 +841,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
         _activeVideoUrl = dataSource.videoSource;
         _activeAudioUrl = dataSource.audioSource;
+        _openStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         _recoverySession?.markAttempted(
           dataSource.videoSource,
           dataSource.audioSource,
@@ -1335,15 +1346,30 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final state = player.state;
     final hasVideoFrame =
         onlyPlayAudio.value || (state.width > 0 && state.height > 0);
-    if (state.playing && hasVideoFrame && !isBuffering.value) {
+    final advancing = state.position > const Duration(milliseconds: 500);
+    if (state.playing && hasVideoFrame && (!isBuffering.value || advancing)) {
       _cancelWatchdogs();
-      if (!session.hasReachedHealthyPlayback) {
+      final health = CdnHealthManager.instance;
+      final needRecord =
+          !session.hasReachedHealthyPlayback ||
+          _lastRecordedClearGen != health.clearGeneration;
+      if (needRecord) {
+        final latencyMs = _openStartedAtMs > 0
+            ? (DateTime.now().millisecondsSinceEpoch - _openStartedAtMs).clamp(
+                1,
+                30000,
+              )
+            : null;
         session.markHealthyPlayback();
+        _lastRecordedClearGen = health.clearGeneration;
         if (_activeVideoUrl != null && _activeVideoUrl!.isNotEmpty) {
-          CdnHealthManager.instance.recordPlaybackReady(_activeVideoUrl!);
+          health.recordPlaybackReady(
+            _activeVideoUrl!,
+            startupLatencyMs: latencyMs,
+          );
         }
         if (_activeAudioUrl != null && _activeAudioUrl!.isNotEmpty) {
-          CdnHealthManager.instance.recordPlaybackReady(_activeAudioUrl!);
+          health.recordPlaybackReady(_activeAudioUrl!);
         }
         debugPrint(
           '[PiliNetEnhance] healthy video=${session.videoKey} '
@@ -1543,14 +1569,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           );
 
         case RefreshPlayUrlAction():
-          SmartDialog.showToast(
-            action.reason,
-            displayTime: const Duration(milliseconds: 1200),
-          );
+          _showRecoveryToast(action.reason);
           final refreshed =
               await _onRefreshPlayUrl?.call(savedPosition) ?? false;
           if (!refreshed && gen == _loadGeneration) {
-            SmartDialog.showToast('刷新播放地址失败，请点击重试');
+            _showRecoveryToast('刷新播放地址失败，请点击重试');
           }
 
         case FallbackDecodeAction(
@@ -1558,7 +1581,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           :final switchToAvc,
           :final switchToStandardAudio,
         ):
-          SmartDialog.showToast(
+          _showRecoveryToast(
             action.reason,
             displayTime: const Duration(milliseconds: 1500),
           );
@@ -1576,7 +1599,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
 
         case ResetSurfaceRendererAction():
-          SmartDialog.showToast(
+          _showRecoveryToast(
             action.reason,
             displayTime: const Duration(milliseconds: 1500),
           );
@@ -1593,10 +1616,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           );
 
         case BackoffRetryAction(:final delay):
-          SmartDialog.showToast(
-            action.reason,
-            displayTime: const Duration(milliseconds: 1200),
-          );
+          _showRecoveryToast(action.reason);
           await Future<void>.delayed(delay);
           if (gen != _loadGeneration) return;
           await _reopenWithUrls(
@@ -1607,7 +1627,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
         case GiveUpAction(:final userMessage):
           dataStatus.value = DataStatus.error;
-          SmartDialog.showToast(
+          _showRecoveryToast(
             userMessage,
             displayTime: const Duration(seconds: 3),
           );
@@ -1631,13 +1651,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }) async {
     if (_playerCount == 0) return;
     if (toastMessage != null) {
-      SmartDialog.showToast(
+      _showRecoveryToast(
         toastMessage,
         displayTime: const Duration(milliseconds: 1000),
       );
     }
     _activeVideoUrl = videoUrl;
     _activeAudioUrl = audioUrl;
+    _openStartedAtMs = DateTime.now().millisecondsSinceEpoch;
     _recoverySession?.markAttempted(videoUrl, audioUrl);
     final nextSource = NetworkSource(
       videoSource: videoUrl,

@@ -22,6 +22,7 @@ abstract final class VideoUtils {
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = false;
   static bool enableAutoRecovery = Pref.enableAutoRecovery;
+  static bool showAutoRecoveryToast = Pref.showAutoRecoveryToast;
   static bool enableSmartCdnProbe = Pref.enableSmartCdnProbe;
 
   /// Builds a full multi-CDN playback plan preserving all original URLs,

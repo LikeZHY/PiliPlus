@@ -59,6 +59,13 @@ class SmartCdnProber {
   int _lastBackgroundProbeAtMs = 0;
   bool _backgroundProbeRunning = false;
 
+  /// Resets the 5-minute background probe throttle (e.g., when the user
+  /// clears CDN health cache & cooldowns in Settings).
+  void resetThrottle() {
+    _lastBackgroundProbeGen = -1;
+    _lastBackgroundProbeAtMs = 0;
+  }
+
   SmartCdnProber({
     CdnHealthManager? healthManager,
     CdnRangeProbeExecutor? executor,

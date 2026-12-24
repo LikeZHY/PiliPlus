@@ -35,9 +35,17 @@ abstract final class Update {
         return;
       }
       final data = res.data[0];
+      final String tagName = (data['tag_name'] ?? '').toString().trim();
+      final String normalizedTag =
+          tagName.startsWith('v') || tagName.startsWith('V')
+          ? tagName.substring(1)
+          : tagName;
+      final String currentName = BuildConfig.versionName.split('-').first;
       final int latest =
           DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      if (normalizedTag == currentName ||
+          tagName == BuildConfig.versionName ||
+          BuildConfig.buildTime >= latest) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }

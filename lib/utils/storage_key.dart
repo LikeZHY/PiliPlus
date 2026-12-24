@@ -40,6 +40,7 @@ abstract final class SettingBoxKey {
       CDNService = 'CDNService',
       disableAudioCDN = 'disableAudioCDN',
       enableAutoRecovery = 'enableAutoRecovery',
+      showAutoRecoveryToast = 'showAutoRecoveryToast',
       enableSmartCdnProbe = 'enableSmartCdnProbe',
       autoPiP = 'autoPiP',
       enableAutoLongPressSpeed = 'enableAutoLongPressSpeed',

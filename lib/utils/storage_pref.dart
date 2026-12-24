@@ -286,6 +286,9 @@ abstract final class Pref {
   static bool get enableAutoRecovery =>
       _setting.get(SettingBoxKey.enableAutoRecovery, defaultValue: true);
 
+  static bool get showAutoRecoveryToast =>
+      _setting.get(SettingBoxKey.showAutoRecoveryToast, defaultValue: true);
+
   static bool get enableSmartCdnProbe =>
       _setting.get(SettingBoxKey.enableSmartCdnProbe, defaultValue: true);
 

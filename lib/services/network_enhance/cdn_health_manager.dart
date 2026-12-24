@@ -169,6 +169,7 @@ class CdnHealthManager {
 
   final DateTime Function() _clock;
   int _networkGeneration = 0;
+  int _clearGeneration = 0;
   String _networkSignature = 'unknown';
 
   final Map<String, CdnNodeStats> _stats = {};
@@ -179,6 +180,7 @@ class CdnHealthManager {
     : _clock = clock ?? DateTime.now;
 
   int get networkGeneration => _networkGeneration;
+  int get clearGeneration => _clearGeneration;
   String get networkSignature => _networkSignature;
 
   int get _nowMs => _clock().millisecondsSinceEpoch;
@@ -243,14 +245,24 @@ class CdnHealthManager {
     _videoHostCooldowns.removeWhere((_, until) => until <= now);
   }
 
-  void recordPlaybackReady(String url) {
+  void recordPlaybackReady(String url, {int? startupLatencyMs}) {
     final host = CdnUrlClassifier.extractHost(url);
     if (host == null) return;
+    final now = _nowMs;
     final stats = _getOrCreate(host);
+    final nextReady = math.min(stats.readyCount + 1, 100);
     stats
-      ..readyCount = math.min(stats.readyCount + 1, 100)
+      ..readyCount = nextReady
       ..consecutiveHardFailures = 0
       ..cooldownUntilMs = 0;
+    if (startupLatencyMs != null &&
+        startupLatencyMs > 0 &&
+        (stats.probeTtfbMs == null ||
+            now - stats.probeUpdatedAtMs > probeFreshTtlMs)) {
+      stats
+        ..probeTtfbMs = startupLatencyMs.clamp(1, 30000)
+        ..probeUpdatedAtMs = now;
+    }
     sessionBanList.recordSuccess(url);
   }
 
@@ -487,6 +499,7 @@ class CdnHealthManager {
 
   /// Clears all health state (primarily for tests or user reset).
   void clearAll() {
+    _clearGeneration++;
     _stats.clear();
     _videoHostCooldowns.clear();
     sessionBanList.clear();

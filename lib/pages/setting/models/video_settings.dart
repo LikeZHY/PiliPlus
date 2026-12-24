@@ -10,6 +10,7 @@ import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
 import 'package:PiliPlus/services/network_enhance/cdn_health_manager.dart';
 import 'package:PiliPlus/services/network_enhance/play_url_cache.dart';
+import 'package:PiliPlus/services/network_enhance/smart_cdn_prober.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -60,6 +61,14 @@ List<SettingsModel> get videoSettings => [
     setKey: SettingBoxKey.enableAutoRecovery,
     defaultVal: true,
     onChanged: (value) => VideoUtils.enableAutoRecovery = value,
+  ),
+  SwitchModel(
+    title: '显示自动恢复提示弹窗',
+    subtitle: '开启则在自动切换 CDN、刷新地址或降级恢复时弹出提示；关闭则静默恢复',
+    leading: const Icon(Icons.notifications_active_outlined),
+    setKey: SettingBoxKey.showAutoRecoveryToast,
+    defaultVal: true,
+    onChanged: (value) => VideoUtils.showAutoRecoveryToast = value,
   ),
   SwitchModel(
     title: 'Wi-Fi 智能后台探测',
@@ -278,6 +287,7 @@ Future<void> _showCdnHealthDialog(
           onPressed: () {
             CdnHealthManager.instance.clearAll();
             PlayUrlCacheManager.instance.clearAll();
+            SmartCdnProber.instance.resetThrottle();
             Navigator.of(dialogContext).pop();
             setState();
             SmartDialog.showToast('已重置 CDN 节点评分、冷却状态与地址缓存');
