@@ -331,6 +331,17 @@ Future<void> main() async {
 
     expectEq(
       PlaybackErrorClassifier.classifyMpvEvent(
+        prefix: 'ffmpeg',
+        message: 'End of file',
+        activeVideoUrl: vUrl,
+        activeAudioUrl: vUrl,
+        now: now,
+      ),
+      null,
+      'Normal ffmpeg EOF must not trigger CDN recovery',
+    );
+    expectEq(
+      PlaybackErrorClassifier.classifyMpvEvent(
         message: 'Failed to open edl://!no_chapters;%70%$vUrl',
         activeVideoUrl: vUrl,
         activeAudioUrl: vUrl,

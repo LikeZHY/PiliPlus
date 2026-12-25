@@ -981,9 +981,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
       // Network resilience for libmpv / FFmpeg streaming (ported from BiliPai transport goals)
+      // Omit reconnect_streamed=1 to avoid spurious EOF reconnects on VOD DASH tracks.
       'network-timeout': '8',
       'stream-lavf-o':
-          'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,rw_timeout=8000000',
+          'reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=2,rw_timeout=8000000',
     };
     if (Pref.enableSystemProxy) {
       final proxyHost = Pref.systemProxyHost;
@@ -1213,6 +1214,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
+          _cancelWatchdogs();
+          isBuffering.value = false;
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1257,6 +1260,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         buffered.value = buffer.inSeconds;
       }),
       stream.buffering.listen((bool buffering) {
+        if (buffering &&
+            !isLive &&
+            !isFileSource &&
+            (playerStatus.isCompleted || _isNearPlaybackEnd(player))) {
+          // Suppress brief EOF buffering spinner at the very end of VOD playback.
+          isBuffering.value = false;
+          return;
+        }
         isBuffering.value = buffering;
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
@@ -1419,6 +1430,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     });
   }
 
+  bool _isNearPlaybackEnd(Player player) {
+    if (playerStatus.isCompleted) return true;
+    final dur = player.state.duration;
+    if (dur <= const Duration(seconds: 5)) return false;
+    final pos = player.state.position;
+    if (pos <= Duration.zero) return false;
+    return dur - pos <= const Duration(seconds: 2);
+  }
+
   void _armStallWatchdog(int gen) {
     _stallWatchdog?.cancel();
     if (!VideoUtils.enableAutoRecovery) return;
@@ -1430,7 +1450,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (!isBuffering.value || !playerStatus.isPlaying) return;
       if (buffered.value > _stallBaselineBuffered + 1) return;
       final player = _videoPlayerController;
-      if (player == null) return;
+      if (player == null || _isNearPlaybackEnd(player)) return;
       final state = player.state;
       final anomaly = PlaybackErrorClassifier.classifyWatchdogAnomaly(
         isPlaying: state.playing,
@@ -1479,6 +1499,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final session = _recoverySession;
     final player = _videoPlayerController;
     if (session == null || player == null) return;
+    if (playerStatus.isCompleted ||
+        (session.hasReachedHealthyPlayback && _isNearPlaybackEnd(player))) {
+      return;
+    }
 
     final gen = _loadGeneration;
     _recoveryInFlight = true;

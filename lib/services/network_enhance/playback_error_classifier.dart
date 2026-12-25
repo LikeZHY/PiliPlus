@@ -359,7 +359,6 @@ abstract final class PlaybackErrorClassifier {
         (lowerPrefix.contains('ffmpeg') &&
             (lower.contains('i/o error') ||
                 lower.contains('input/output error') ||
-                lower.contains('end of file') ||
                 lower.contains('server returned 4') ||
                 lower.contains('server returned 5')));
   }
